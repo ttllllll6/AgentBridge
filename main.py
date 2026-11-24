@@ -15,6 +15,7 @@ import os
 from typing import Optional, Sequence
 
 from wechat_agent_sdk import WeChatBot
+from wechat_agent_sdk.api.client import SessionExpiredError
 
 from agent import ReplyReplayAgent
 from config import Config
@@ -23,6 +24,9 @@ from state import LastChatStore
 logger = logging.getLogger("weagent")
 
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+
+# 扫码超时/失败后，等待多久重新生成二维码
+RELOGIN_DELAY = 5.0
 
 
 def build_config(argv: Optional[Sequence[str]] = None) -> Config:
@@ -64,6 +68,30 @@ def build_config(argv: Optional[Sequence[str]] = None) -> Config:
     return cfg
 
 
+async def run_bot(bot: WeChatBot, retry_delay: float = RELOGIN_DELAY) -> None:
+    """
+    运行 Bot，并在登录态失效时自动重新扫码。
+
+    - ``SessionExpiredError``：SDK 已清空 token，下一轮 ``bot.run()``
+      会自动重新走登录流程（未安装 qrcode 时打印登录链接）；
+    - 扫码超时/失败（``RuntimeError``）：稍后重新生成登录链接，不退出进程。
+    """
+    while True:
+        try:
+            await bot.run(log=print)
+            return
+        except SessionExpiredError:
+            logger.warning("微信登录态已失效，token 已清除，自动重新登录…")
+            # 下一轮 bot.run() 检测到 needs_login，会重新走 SDK 登录流程
+        except RuntimeError as exc:
+            if not bot.transport.needs_login:
+                raise
+            logger.error(
+                "扫码登录失败（%s），%.0f 秒后重试…", exc, retry_delay
+            )
+            await asyncio.sleep(retry_delay)
+
+
 async def run(cfg: Config) -> None:
     """创建 Agent、装配 Bot 并运行（阻塞直到退出）。"""
     store = LastChatStore(cfg.state_file)
@@ -79,7 +107,7 @@ async def run(cfg: Config) -> None:
     agent.bind(bot.transport)
 
     logger.info("正在启动回复重放 Bot（account=%s）…", cfg.account_id)
-    await bot.run(log=print)
+    await run_bot(bot)
 
 
 def main(argv: Optional[Sequence[str]] = None) -> None:
