@@ -1,0 +1,132 @@
+"""回复重放 Agent：原样回复消息，并在启动时发送“启动”。"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Optional
+
+from wechat_agent_sdk import Agent, ChatRequest, ChatResponse
+from wechat_agent_sdk.transport import WeChatTransport
+
+from config import Config
+from state import LastChatStore
+
+logger = logging.getLogger("weagent.agent")
+
+# replies.json 缺省/缺失时使用的固定回复
+DEFAULT_RULES = {
+    "ping": "pong",
+    "帮助": "发送任意文字，我会原样重放；工程启动时我会发送“启动”。",
+}
+
+
+class ReplyReplayAgent(Agent):
+    """
+    简易“回复重放”Agent：
+
+    - 收到消息后原样回复；命中 ``replies.json`` 的规则则回复固定内容；
+    - 工程启动时向目标会话发送一句“启动”；
+    - 目标会话优先取配置的 ``startup_chat_id``，否则取最近一次会话；
+    - 没有可用目标时，在收到下一条消息时补发“启动”。
+    """
+
+    def __init__(self, config: Config, store: LastChatStore):
+        self._config = config
+        self._store = store
+        self._transport: Optional[WeChatTransport] = None
+        self._rules = self._load_rules(config.replies_file)
+        self._announce_pending = False
+
+    def bind(self, transport: WeChatTransport) -> None:
+        """注入 transport，用于启动时主动发送消息。"""
+        self._transport = transport
+
+    # ── 生命周期 ──
+
+    async def on_start(self) -> None:
+        """Bot 连接成功后调用，发送启动通知。"""
+        last = self._store.load()
+        last_chat_id = str(last.get("chat_id", ""))
+        target = self._config.startup_chat_id or last_chat_id
+
+        if not target:
+            self._announce_pending = True
+            logger.warning(
+                "没有启动通知目标：可设置 WECHAT_STARTUP_CHAT_ID，"
+                "或先给机器人发一条消息（下一条消息将收到“%s”）。",
+                self._config.startup_text,
+            )
+            return
+
+        context_token = (
+            str(last.get("context_token", "")) if target == last_chat_id else ""
+        )
+        if not await self._send_startup(target, context_token):
+            self._announce_pending = True
+
+    async def chat(self, request: ChatRequest) -> ChatResponse:
+        """处理一条消息：记录会话 -> （必要时补发启动） -> 重放回复。"""
+        raw = request.raw or {}
+        context_token = str(raw.get("context_token", ""))
+        self._store.save(request.conversation_id, context_token)
+
+        prefix: Optional[str] = None
+        if self._announce_pending:
+            # 先清除标记，避免并发消息重复补发
+            self._announce_pending = False
+            if not await self._send_startup(request.conversation_id, context_token):
+                # 主动发送失败时，拼到本次回复里兜底
+                prefix = self._config.startup_text
+
+        reply = self._replay_text(request.text or "")
+        if prefix:
+            reply = f"{prefix}\n\n{reply}"
+        return ChatResponse(text=reply)
+
+    # ── 内部实现 ──
+
+    async def _send_startup(self, chat_id: str, context_token: str) -> bool:
+        """主动发送启动通知，返回是否发送成功。"""
+        if self._transport is None:
+            logger.warning("未绑定 transport，启动通知将在下一条消息时补发")
+            return False
+
+        try:
+            await self._transport.send_text(
+                chat_id, self._config.startup_text, context_token
+            )
+        except Exception as exc:  # 网络/鉴权失败都不应中断 Bot
+            logger.warning("启动通知发送失败（%s），将在下一条消息时补发", exc)
+            return False
+
+        logger.info("已尝试向 %s 发送启动通知：%s", chat_id, self._config.startup_text)
+        return True
+
+    def _replay_text(self, text: str) -> str:
+        """重放逻辑：规则命中返回固定回复，否则原样返回。"""
+        stripped = text.strip()
+        if not stripped:
+            return "（收到一条非文本消息）"
+
+        rule = self._rules.get(stripped)
+        if rule is not None:
+            logger.info("命中固定回复规则：%r", stripped)
+            return rule
+        return text
+
+    @staticmethod
+    def _load_rules(path) -> dict[str, str]:
+        """加载固定回复规则，失败时退回内置默认规则。"""
+        rules = dict(DEFAULT_RULES)
+        if not path.exists():
+            return rules
+
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("顶层必须是 JSON 对象")
+            rules.update({str(k): str(v) for k, v in data.items()})
+        except (OSError, ValueError) as exc:
+            logger.warning("读取回复规则失败（%s），使用默认规则", exc)
+        return rules
