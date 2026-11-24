@@ -1,9 +1,10 @@
-"""回复重放 Agent：原样回复消息，并在启动时发送“启动”。"""
+"""回复重放 Agent：原样回复消息，并在启动时发送启动通知。"""
 
 from __future__ import annotations
 
 import json
 import logging
+from datetime import datetime
 from typing import Optional
 
 from wechat_agent_sdk import Agent, ChatRequest, ChatResponse
@@ -17,7 +18,7 @@ logger = logging.getLogger("weagent.agent")
 # replies.json 缺省/缺失时使用的固定回复
 DEFAULT_RULES = {
     "ping": "pong",
-    "帮助": "发送任意文字，我会原样重放；工程启动时我会发送“启动”。",
+    "帮助": "发送任意文字，我会原样重放；工程启动时我会发送启动通知。",
 }
 
 
@@ -26,9 +27,9 @@ class ReplyReplayAgent(Agent):
     简易“回复重放”Agent：
 
     - 收到消息后原样回复；命中 ``replies.json`` 的规则则回复固定内容；
-    - 工程启动时向目标会话发送一句“启动”；
+    - 工程启动时发送“机器人已启动 / 账号 / 时间”通知；
     - 目标会话优先取配置的 ``startup_chat_id``，否则取最近一次会话；
-    - 没有可用目标时，在收到下一条消息时补发“启动”。
+    - 没有可用目标时，在收到下一条消息时补发启动通知。
     """
 
     def __init__(self, config: Config, store: LastChatStore):
@@ -37,6 +38,7 @@ class ReplyReplayAgent(Agent):
         self._transport: Optional[WeChatTransport] = None
         self._rules = self._load_rules(config.replies_file)
         self._announce_pending = False
+        self._startup_message = self._render_startup_text()
 
     def bind(self, transport: WeChatTransport) -> None:
         """注入 transport，用于启动时主动发送消息。"""
@@ -46,6 +48,9 @@ class ReplyReplayAgent(Agent):
 
     async def on_start(self) -> None:
         """Bot 连接成功后调用，发送启动通知。"""
+        # 每次启动（含重新登录）都刷新通知里的时间
+        self._startup_message = self._render_startup_text()
+
         last = self._store.load()
         last_chat_id = str(last.get("chat_id", ""))
         target = self._config.startup_chat_id or last_chat_id
@@ -54,8 +59,7 @@ class ReplyReplayAgent(Agent):
             self._announce_pending = True
             logger.warning(
                 "没有启动通知目标：可设置 WECHAT_STARTUP_CHAT_ID，"
-                "或先给机器人发一条消息（下一条消息将收到“%s”）。",
-                self._config.startup_text,
+                "或先给机器人发一条消息（下一条消息将收到启动通知）。"
             )
             return
 
@@ -77,7 +81,7 @@ class ReplyReplayAgent(Agent):
             self._announce_pending = False
             if not await self._send_startup(request.conversation_id, context_token):
                 # 主动发送失败时，拼到本次回复里兜底
-                prefix = self._config.startup_text
+                prefix = self._startup_message
 
         reply = self._replay_text(request.text or "")
         if prefix:
@@ -94,14 +98,22 @@ class ReplyReplayAgent(Agent):
 
         try:
             await self._transport.send_text(
-                chat_id, self._config.startup_text, context_token
+                chat_id, self._startup_message, context_token
             )
         except Exception as exc:  # 网络/鉴权失败都不应中断 Bot
             logger.warning("启动通知发送失败（%s），将在下一条消息时补发", exc)
             return False
 
-        logger.info("已尝试向 %s 发送启动通知：%s", chat_id, self._config.startup_text)
+        logger.info("已尝试向 %s 发送启动通知", chat_id)
         return True
+
+    def _render_startup_text(self) -> str:
+        """渲染启动通知的 {account_id} 和 {time} 占位符。"""
+        return (
+            self._config.startup_text
+            .replace("{account_id}", self._config.account_id)
+            .replace("{time}", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        )
 
     def _replay_text(self, text: str) -> str:
         """重放逻辑：规则命中返回固定回复，否则原样返回。"""
