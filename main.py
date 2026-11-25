@@ -146,9 +146,15 @@ async def run(cfg: Config) -> None:
     # SIGTERM（stop/restart）和 Ctrl+C（SIGINT）都走优雅退出
     stop_event = asyncio.Event()
     loop = asyncio.get_running_loop()
+
+    def request_stop() -> None:
+        # 先杀掉正在跑的 Claude 子进程，避免卡住优雅退出
+        agent.abort_cc()
+        stop_event.set()
+
     for sig in (signal.SIGTERM, signal.SIGINT):
         try:
-            loop.add_signal_handler(sig, stop_event.set)
+            loop.add_signal_handler(sig, request_stop)
         except (NotImplementedError, RuntimeError):
             pass  # Windows 等平台沿用默认 Ctrl+C 处理
 

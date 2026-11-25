@@ -10,6 +10,7 @@ from typing import Optional
 from wechat_agent_sdk import Agent, ChatRequest, ChatResponse
 from wechat_agent_sdk.transport import WeChatTransport
 
+from cc import CCSessionManager
 from config import Config
 from state import LastChatStore
 
@@ -18,7 +19,8 @@ logger = logging.getLogger("weagent.agent")
 # replies.json 缺省/缺失时使用的固定回复
 DEFAULT_RULES = {
     "ping": "pong",
-    "帮助": "发送任意文字，我会原样重放；工程启动时我会发送启动通知。",
+    "帮助": "发送任意文字，我会原样重放；/cc <prompt> 调用 Claude 多轮推理，"
+    "/ccd 结束 CC 会话。",
 }
 
 
@@ -27,6 +29,8 @@ class ReplyReplayAgent(Agent):
     简易“回复重放”Agent：
 
     - 收到消息后原样回复；命中 ``replies.json`` 的规则则回复固定内容；
+    - ``/cc <prompt>`` 调用本地 Claude CLI 推理，之后的消息继续多轮，
+      ``/ccd`` 结束会话；
     - 工程启动时发送“机器人已启动 / 账号 / 时间”通知；
     - 目标会话优先取配置的 ``startup_chat_id``，否则取最近一次会话；
     - 没有可用目标时，在收到下一条消息时补发启动通知。
@@ -39,6 +43,7 @@ class ReplyReplayAgent(Agent):
         self._rules = self._load_rules(config.replies_file)
         self._announce_pending = False
         self._startup_message = self._render_startup_text()
+        self._cc = CCSessionManager(config)
 
     def bind(self, transport: WeChatTransport) -> None:
         """注入 transport，用于启动时主动发送消息。"""
@@ -83,10 +88,30 @@ class ReplyReplayAgent(Agent):
                 # 主动发送失败时，拼到本次回复里兜底
                 prefix = self._startup_message
 
-        reply = self._replay_text(request.text or "")
-        if prefix:
+        try:
+            cc_reply = await self._cc.handle(request)
+        except Exception as exc:  # CC 异常不能拖垮整个 Bot
+            logger.exception("CC 处理失败：%s", exc)
+            cc_reply = f"⚠️ CC 处理失败：{exc}"
+
+        if cc_reply is None:
+            reply = self._replay_text(request.text or "")
+        else:
+            reply = cc_reply
+
+        if prefix and reply:
             reply = f"{prefix}\n\n{reply}"
+        elif prefix:
+            reply = prefix
         return ChatResponse(text=reply)
+
+    async def on_stop(self) -> None:
+        """Bot 停止时清理所有 Claude 子进程。"""
+        await self._cc.shutdown()
+
+    def abort_cc(self) -> None:
+        """立即终止所有正在运行的 Claude 子进程（用于 SIGTERM/Ctrl+C）。"""
+        self._cc.abort_all()
 
     # ── 内部实现 ──
 

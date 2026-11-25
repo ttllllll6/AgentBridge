@@ -3,6 +3,7 @@
 基于 [`wechat-agent-sdk`](https://github.com/AIhubmix/wechat-agent-sdk) 的简易示例工程：
 
 - 收到消息后**原样重放**回复（可选的固定回复规则见 `replies.json`）；
+- `/cc <prompt>` 调用本地 Claude CLI 进行多轮推理，`/ccd` 结束会话；
 - 工程启动时向目标会话发送 **“机器人已启动 / 账号 / 时间”** 通知；
 - 首次运行自动输出登录链接（未安装 `qrcode` 时），登录态自动保存在 `~/.wechat-agent-sdk/`。
 
@@ -15,7 +16,8 @@ weAgent/
 ├── main.py           # 入口：命令分发、装配 Bot、启停
 ├── daemon.py         # 后台运行管理（PID、start/stop/restart/status）
 ├── config.py         # 配置（环境变量 + 命令行）
-├── agent.py          # ReplyReplayAgent：重放回复 + 启动通知
+├── agent.py          # ReplyReplayAgent：重放回复 + 启动通知 + 消息路由
+├── cc.py             # /cc 多轮 Claude CLI 会话管理
 ├── state.py          # 记录最近会话，供下次启动时发送“启动”
 ├── replies.json      # 固定回复规则（可选）
 ├── requirements.txt
@@ -94,6 +96,56 @@ python3 main.py restart   # 重启
 }
 ```
 
+## Claude CLI 多轮推理（/cc）
+
+前置条件：本机已安装并登录 `claude` CLI：
+
+```bash
+claude --version
+claude auth status
+```
+
+### 用法
+
+```text
+/cc 看一下 main.py 的命令分发逻辑
+……之后直接发消息，继续同一会话……
+/ccd
+```
+
+- `/cc <prompt>`：新建 CC 会话并立即推理；
+- `/cc`：只进入 CC 模式，等待下一条消息；
+- CC 模式下普通消息自动续接同一 Claude 会话（`--resume`）；
+- `/ccd`：结束会话；如果正在推理，会终止子进程；
+- 退出 CC 模式后恢复原来的回复重放逻辑。
+
+### 工作目录与权限
+
+- 默认工作目录为项目根目录，可用 `WECHAT_CC_WORKDIR` 修改；
+- 默认调用参数为 `--restricted --permission-mode acceptEdits`：
+  - 可以读取、修改项目内文件；
+  - 不提供 Bash 等执行类工具；
+  - 需要更多工具时通过 `WECHAT_CC_EXTRA_ARGS` 追加 CLI 参数；
+- `--restricted` 会忽略用户 settings；如果鉴权或模型配置在
+  `~/.claude/settings.json`，本工程会自动通过 `--settings` 加载它
+  （可用 `WECHAT_CC_SETTINGS` 指定其他文件）；
+- 微信内逐次权限审批尚未实现，计划放在 P2。
+
+### 安全提示
+
+- `WECHAT_CC_ALLOWED_USERS` 为空时，**所有能给 Bot 发消息的人都能使用
+  `/cc`**，启动日志会告警；建议配置 wxid 白名单（多个用逗号分隔）；
+- CC 能读取和修改项目文件，请在可信环境中使用；
+- 群聊默认禁用。
+
+### 会话限制
+
+- 会话只保存在内存，重启 Bot 后需要重新 `/cc`；
+- 默认 30 分钟无活动自动结束；
+- 单轮默认超时 300 秒、预算 0.5 美元、全局并发 2。
+
+修改代码后需要重启 Bot 才会生效：`python3 main.py restart`。
+
 ## 配置项
 
 | 环境变量 | 默认值 | 说明 |
@@ -110,6 +162,27 @@ python3 main.py restart   # 重启
 对应的命令行参数：`--account-id`、`--startup-chat-id`、`--startup-text`、
 `--log-level`（命令行优先于环境变量）。
 
+### `/cc` 配置项
+
+| 环境变量 | 默认值 | 说明 |
+|---|---|---|
+| `WECHAT_CC_ENABLED` | `true` | 是否启用 `/cc` |
+| `WECHAT_CC_CLI` | `claude` | Claude CLI 路径 |
+| `WECHAT_CC_WORKDIR` | 项目根目录 | 推理工作目录 |
+| `WECHAT_CC_ALLOWED_USERS` | 空（允许所有） | wxid 白名单，逗号分隔；建议配置 |
+| `WECHAT_CC_ALLOW_GROUPS` | `false` | 是否允许群聊使用 |
+| `WECHAT_CC_PERMISSION_MODE` | `acceptEdits` | CLI 权限模式 |
+| `WECHAT_CC_RESTRICTED` | `true` | 是否加 `--restricted` |
+| `WECHAT_CC_TIMEOUT` | `300` | 单轮超时（秒） |
+| `WECHAT_CC_MAX_BUDGET_USD` | `0.5` | 单轮费用上限（0 表示不限制） |
+| `WECHAT_CC_MAX_OUTPUT_CHARS` | `8000` | 单轮输出截断长度 |
+| `WECHAT_CC_MAX_CONCURRENT` | `2` | 全局并发 Claude 进程数 |
+| `WECHAT_CC_IDLE_TIMEOUT` | `1800` | 会话空闲超时（秒） |
+| `WECHAT_CC_MODEL` | 空 | 指定模型 |
+| `WECHAT_CC_SYSTEM_PROMPT` | 见 `config.py` | 追加的系统提示 |
+| `WECHAT_CC_SETTINGS` | 自动探测 `$CLAUDE_CONFIG_DIR/settings.json` 或 `~/.claude/settings.json` | `--restricted` 下显式加载的 CLI settings（鉴权/模型配置） |
+| `WECHAT_CC_EXTRA_ARGS` | 空 | 追加 CLI 参数（`shlex` 解析） |
+
 ## 常见问题
 
 - **启动时没有收到启动通知**：确认 `data/last_chat.json` 中有记录，或通过
@@ -120,3 +193,12 @@ python3 main.py restart   # 重启
   不会退出进程。重新登录成功后会再次发送“启动”。如需强制重新登录，删除
   `~/.wechat-agent-sdk/accounts.json` 中对应 `account_id` 的条目后重启。
 - **群聊**：收到群消息后会回复到同一会话（部分场景需 @ 机器人才能收到消息）。
+- **`/cc` 提示 `Not logged in · Please run /login`**：Bot 进程通常没有
+  shell 里的 `ANTHROPIC_AUTH_TOKEN` 等变量；如果鉴权配置在
+  `~/.claude/settings.json`，本工程会在 `--restricted` 下自动通过
+  `--settings` 加载。自定义配置路径可设置 `WECHAT_CC_SETTINGS`。
+- **`/cc` 提示未找到 CLI**：确认 Bot 进程的 `PATH` 中包含 `claude`，或设置
+  `WECHAT_CC_CLI` 为绝对路径；后台启动时会继承启动终端的 `PATH`。
+- **`/cc` 没有执行命令权限**：默认使用 `--restricted`，不提供 Bash；本项目
+  当前也不支持微信内逐次审批（计划 P2）。可使用 `WECHAT_CC_EXTRA_ARGS`
+  预先放开指定工具，或修改 `WECHAT_CC_RESTRICTED`（注意安全风险）。
