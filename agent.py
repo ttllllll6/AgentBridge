@@ -69,7 +69,7 @@ class ReplyReplayAgent(Agent):
         if not target:
             self._announce_pending = True
             logger.warning(
-                "没有启动通知目标：可设置 WECHAT_STARTUP_CHAT_ID，"
+                "没有启动通知目标：可在 config.yaml 设置 startup.chat_id，"
                 "或先给机器人发一条消息（下一条消息将收到启动通知）。"
             )
             return

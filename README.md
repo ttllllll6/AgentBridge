@@ -15,7 +15,7 @@
 weAgent/
 ├── main.py           # 入口：命令分发、装配 Bot、启停
 ├── daemon.py         # 后台运行管理（PID、start/stop/restart/status）
-├── config.py         # 配置加载：config.yaml + 环境变量 / 命令行覆盖
+├── config.py         # 配置加载：读取并校验 config.yaml
 ├── config.yaml       # 运行配置（OmegaConf，支持 ${...} 插值）
 ├── agent.py          # ReplyReplayAgent：重放回复 + 启动通知 + 消息路由
 ├── cc.py             # /cc 多轮 Claude CLI 会话管理
@@ -63,20 +63,19 @@ python3 main.py restart   # 重启
 - 查看日志：`tail -f data/weagent.log`；首次后台启动时，登录链接也会
   写入该日志；
 - 后台进程同样响应 `SIGTERM`，会先取消 Bot 任务、断开连接再退出；
-- `start` 会把当前的 `--account-id` / `--startup-chat-id` / `--startup-text`
-  / `--log-level` 传给后台进程；用 `restart` 时请带相同的参数。
+- `start` / `restart` 直接读取同一份 `config.yaml`，无需传配置参数。
 
 ### 启动通知发到哪里？
 
 按以下顺序确定目标会话：
 
-1. `--startup-chat-id` / 环境变量 `WECHAT_STARTUP_CHAT_ID` 指定的会话；
+1. `config.yaml` 中 `startup.chat_id` 指定的会话；
 2. 本地 `data/last_chat.json` 记录的**最近一次会话**；
 3. 都没有时：给机器人随便发一条消息，机器人会先补发启动通知，再重放你的
    消息。此后该会话会被记录，下次启动即可自动收到通知。
 
-默认通知内容（`WECHAT_STARTUP_TEXT` 可覆盖，支持 `{account_id}`、`{time}`、
-`{git_time}`、`{git_message}` 占位符）：
+默认通知内容（`config.yaml` 的 `startup.text` 可修改，支持 `{account_id}`、
+`{time}`、`{git_time}`、`{git_message}` 占位符）：
 
 ```
 机器人已启动
@@ -86,12 +85,12 @@ python3 main.py restart   # 重启
 提交信息：{git_message}
 ```
 
-`账号` 取自 `--account-id` / `WECHAT_ACCOUNT_ID`，`时间` 为发送时的本地时间；
+`账号` 取自 `config.yaml` 的 `account_id`，`时间` 为发送时的本地时间；
 `最近提交` / `提交信息` 读取工程目录最后一次 Git 提交的时间和标题，
 读取失败（如未安装 Git、非 Git 仓库）时显示“未知”。
 
 想手动指定会话，可先运行一次并给机器人发条消息，然后查看
-`data/last_chat.json` 里的 `chat_id`，再用 `--startup-chat-id` 固定下来。
+`data/last_chat.json` 里的 `chat_id`，再填入 `config.yaml` 的 `startup.chat_id`。
 
 ## 回复规则
 
@@ -131,7 +130,7 @@ python3 main.py restart   # 重启
 - 无法解析的周文件会备份为 `2026-W48.json.corrupt-<时间戳>`，然后重新开始记录；
 - 图片 / 语音等非文本消息以 `[image]`、`[audio]` 等占位记录；
 - 主动发送的启动通知不经过消息回调，暂不记录；
-- 通过 `WEAGENT_HISTORY_ENABLED=false` 关闭，`WEAGENT_HISTORY_DIR` 修改目录。
+- 在 `config.yaml` 中设置 `history.enabled: false` 关闭，`paths.history_dir` 修改目录。
 
 ## Claude CLI 多轮推理（/cc）
 
@@ -158,20 +157,20 @@ claude auth status
 
 ### 工作目录与权限
 
-- 默认工作目录为项目根目录，可用 `WECHAT_CC_WORKDIR` 修改；
+- 默认工作目录为项目根目录，可用 `cc.workdir` 修改；
 - 默认调用参数为 `--restricted --permission-mode acceptEdits`：
   - 可以读取、修改项目内文件；
   - 不提供 Bash 等执行类工具；
-  - 需要更多工具时通过 `WECHAT_CC_EXTRA_ARGS` 追加 CLI 参数；
+  - 需要更多工具时通过 `cc.extra_args` 追加 CLI 参数；
 - `--restricted` 会忽略用户 settings；如果鉴权或模型配置在
   `~/.claude/settings.json`，本工程会自动通过 `--settings` 加载它
-  （可用 `WECHAT_CC_SETTINGS` 指定其他文件）；
+  （可用 `cc.settings` 指定其他文件）；
 - 微信内逐次权限审批尚未实现，计划放在 P2。
 
 ### 安全提示
 
-- `WECHAT_CC_ALLOWED_USERS` 为空时，**所有能给 Bot 发消息的人都能使用
-  `/cc`**，启动日志会告警；建议配置 wxid 白名单（多个用逗号分隔）；
+- `cc.allowed_users` 为空时，**所有能给 Bot 发消息的人都能使用
+  `/cc`**，启动日志会告警；建议在 `config.yaml` 中配置 wxid 白名单；
 - CC 能读取和修改项目文件，请在可信环境中使用；
 - 群聊默认禁用。
 
@@ -181,56 +180,52 @@ claude auth status
 - 默认 30 分钟无活动自动结束；
 - 单轮默认超时 300 秒、预算 10 美元、全局并发 2。
 
-修改代码后需要重启 Bot 才会生效：`python3 main.py restart`。
+修改代码或 `config.yaml` 后需要重启 Bot 才会生效：`python3 main.py restart`。
 
 ## 配置项
 
-默认从工程根目录的 `config.yaml` 读取（`WEAGENT_CONFIG` 可指定其他文件），
-覆盖顺序为：命令行参数 > 环境变量 > `config.yaml`。下表的环境变量用于临时覆盖。
+所有配置集中在工程根目录的 `config.yaml`（OmegaConf 解析，支持 `${...}` 插值），
+修改后重启 Bot 生效。常用键如下，完整列表见文件内注释。
 
-| 环境变量 | 默认值 | 说明 |
+| 配置键 | 默认值 | 说明 |
 |---|---|---|
-| `WEAGENT_CONFIG` | `./config.yaml` | 配置文件路径 |
-| `WECHAT_ACCOUNT_ID` | `reply-replay` | 账号标识，同一标识复用登录态 |
-| `WECHAT_STARTUP_TEXT` | 见上方模板 | 启动通知内容，支持 `{account_id}`、`{time}`、`{git_time}`、`{git_message}` |
-| `WECHAT_STARTUP_CHAT_ID` | 空 | 启动通知的目标会话 id |
-| `WECHAT_BOT_TOKEN` | 空 | 直接注入 token，设置后跳过扫码登录 |
-| `WECHAT_API_BASE_URL` | SDK 默认 | 自定义 iLink API 地址 |
-| `WEAGENT_DATA_DIR` | `./data` | 数据目录（状态、日志、聊天历史） |
-| `WEAGENT_REPLIES_FILE` | `./replies.json` | 固定回复规则文件 |
-| `WEAGENT_HISTORY_ENABLED` | `true` | 是否记录聊天历史 |
-| `WEAGENT_HISTORY_DIR` | `<data>/history` | 聊天历史目录 |
-| `WEAGENT_LOG_LEVEL` | `INFO` | 日志级别 |
-
-对应的命令行参数：`--account-id`、`--startup-chat-id`、`--startup-text`、
-`--log-level`（命令行优先于环境变量）。
+| `account_id` | `reply-replay` | 账号标识，同一标识复用登录态 |
+| `startup.text` | 见上方模板 | 启动通知内容，支持 `{account_id}`、`{time}`、`{git_time}`、`{git_message}` |
+| `startup.chat_id` | 空 | 启动通知的目标会话 id |
+| `token` | 空 | 直接注入 token，设置后跳过扫码登录 |
+| `api_base_url` | SDK 默认 | 自定义 iLink API 地址 |
+| `paths.data_dir` | `data` | 数据目录（状态、日志、聊天历史） |
+| `paths.replies_file` | `replies.json` | 固定回复规则文件 |
+| `paths.history_dir` | `${paths.data_dir}/history` | 聊天历史目录 |
+| `history.enabled` | `true` | 是否记录聊天历史 |
+| `logging.level` | `INFO` | 日志级别 |
 
 ### `/cc` 配置项
 
-| 环境变量 | 默认值 | 说明 |
+| 配置键 | 默认值 | 说明 |
 |---|---|---|
-| `WECHAT_CC_ENABLED` | `true` | 是否启用 `/cc` |
-| `WECHAT_CC_CLI` | `claude` | Claude CLI 路径 |
-| `WECHAT_CC_WORKDIR` | 项目根目录 | 推理工作目录 |
-| `WECHAT_CC_ALLOWED_USERS` | 空（允许所有） | wxid 白名单，逗号分隔；建议配置 |
-| `WECHAT_CC_ALLOW_GROUPS` | `false` | 是否允许群聊使用 |
-| `WECHAT_CC_PERMISSION_MODE` | `acceptEdits` | CLI 权限模式 |
-| `WECHAT_CC_RESTRICTED` | `true` | 是否加 `--restricted` |
-| `WECHAT_CC_TIMEOUT` | `300` | 单轮超时（秒） |
-| `WECHAT_CC_MAX_BUDGET_USD` | `10` | 单轮费用上限（0 表示不限制） |
-| `WECHAT_CC_MAX_OUTPUT_CHARS` | `8000` | 单轮输出截断长度 |
-| `WECHAT_CC_MAX_CONCURRENT` | `2` | 全局并发 Claude 进程数 |
-| `WECHAT_CC_IDLE_TIMEOUT` | `1800` | 会话空闲超时（秒） |
-| `WECHAT_CC_MODEL` | 空 | 指定模型 |
-| `WECHAT_CC_SYSTEM_PROMPT` | 见 `config.py` | 追加的系统提示 |
-| `WECHAT_CC_SETTINGS` | 自动探测 `$CLAUDE_CONFIG_DIR/settings.json` 或 `~/.claude/settings.json` | `--restricted` 下显式加载的 CLI settings（鉴权/模型配置） |
-| `WECHAT_CC_EXTRA_ARGS` | 空 | 追加 CLI 参数（`shlex` 解析） |
+| `cc.enabled` | `true` | 是否启用 `/cc` |
+| `cc.cli` | `claude` | Claude CLI 路径 |
+| `cc.workdir` | `.` | 推理工作目录（相对工程目录） |
+| `cc.allowed_users` | `[]`（允许所有） | wxid 白名单，建议配置 |
+| `cc.allow_groups` | `false` | 是否允许群聊使用 |
+| `cc.permission_mode` | `acceptEdits` | CLI 权限模式 |
+| `cc.restricted` | `true` | 是否加 `--restricted` |
+| `cc.timeout` | `300` | 单轮超时（秒） |
+| `cc.max_budget_usd` | `10` | 单轮费用上限（0 表示不限制） |
+| `cc.max_output_chars` | `8000` | 单轮输出截断长度 |
+| `cc.max_concurrent` | `2` | 全局并发 Claude 进程数 |
+| `cc.idle_timeout` | `1800` | 会话空闲超时（秒） |
+| `cc.model` | 空 | 指定模型 |
+| `cc.system_prompt` | 见 `config.yaml` | 追加的系统提示 |
+| `cc.settings` | 自动探测 `$CLAUDE_CONFIG_DIR/settings.json` 或 `~/.claude/settings.json` | `--restricted` 下显式加载的 CLI settings（鉴权/模型配置） |
+| `cc.extra_args` | `[]` | 追加 CLI 参数 |
 
 ## 常见问题
 
-- **启动时没有收到启动通知**：确认 `data/last_chat.json` 中有记录，或通过
-  `--startup-chat-id` 指定会话。主动消息依赖最近会话的 `context_token`，
-  会话过期可能发送失败；此时给机器人发一条消息会触发补发。
+- **启动时没有收到启动通知**：确认 `data/last_chat.json` 中有记录，或在
+  `config.yaml` 中设置 `startup.chat_id`。主动消息依赖最近会话的
+  `context_token`，会话过期可能发送失败；此时给机器人发一条消息会触发补发。
 - **登录态失效**：运行中 SDK 会清空 token 并抛出 `SessionExpiredError`，
   本工程会自动重新登录并打印新的登录链接；链接过期或获取失败会自动重试，
   不会退出进程。重新登录成功后会再次发送“启动”。如需强制重新登录，删除
@@ -239,9 +234,9 @@ claude auth status
 - **`/cc` 提示 `Not logged in · Please run /login`**：Bot 进程通常没有
   shell 里的 `ANTHROPIC_AUTH_TOKEN` 等变量；如果鉴权配置在
   `~/.claude/settings.json`，本工程会在 `--restricted` 下自动通过
-  `--settings` 加载。自定义配置路径可设置 `WECHAT_CC_SETTINGS`。
-- **`/cc` 提示未找到 CLI**：确认 Bot 进程的 `PATH` 中包含 `claude`，或设置
-  `WECHAT_CC_CLI` 为绝对路径；后台启动时会继承启动终端的 `PATH`。
+  `--settings` 加载。自定义配置路径可设置 `cc.settings`。
+- **`/cc` 提示未找到 CLI**：确认 Bot 进程的 `PATH` 中包含 `claude`，或将
+  `cc.cli` 配置为绝对路径；后台启动时会继承启动终端的 `PATH`。
 - **`/cc` 没有执行命令权限**：默认使用 `--restricted`，不提供 Bash；本项目
-  当前也不支持微信内逐次审批（计划 P2）。可使用 `WECHAT_CC_EXTRA_ARGS`
-  预先放开指定工具，或修改 `WECHAT_CC_RESTRICTED`（注意安全风险）。
+  当前也不支持微信内逐次审批（计划 P2）。可使用 `cc.extra_args`
+  预先放开指定工具，或修改 `cc.restricted`（注意安全风险）。

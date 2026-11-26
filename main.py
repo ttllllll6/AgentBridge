@@ -14,7 +14,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
-import os
 import signal
 from typing import Optional, Sequence
 
@@ -28,7 +27,6 @@ from state import LastChatStore
 
 logger = logging.getLogger("weagent")
 
-LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 COMMANDS = ("run", "start", "stop", "restart", "status")
 
 # 扫码超时/失败后，等待多久重新生成二维码
@@ -36,7 +34,7 @@ RELOGIN_DELAY = 5.0
 
 
 def build_config(argv: Optional[Sequence[str]] = None) -> Config:
-    """读取 config.yaml / 环境变量，并允许命令行参数覆盖。"""
+    """读取 config.yaml；命令行只选择动作（run/start/...）。"""
     cfg = Config.load()
 
     parser = argparse.ArgumentParser(
@@ -51,36 +49,9 @@ def build_config(argv: Optional[Sequence[str]] = None) -> Config:
         help="run=前台运行（默认），start=后台启动，stop=停止，"
         "restart=重启，status=查看状态",
     )
-    parser.add_argument(
-        "--account-id",
-        default=cfg.account_id,
-        help="账号标识，同一标识复用登录态（默认：%(default)s）",
-    )
-    parser.add_argument(
-        "--startup-chat-id",
-        default=cfg.startup_chat_id,
-        help="启动通知的目标会话 id；不填则使用最近一次会话",
-    )
-    parser.add_argument(
-        "--startup-text",
-        default=cfg.startup_text,
-        help="启动通知内容，支持 {account_id}、{time}、{git_time}、"
-        "{git_message} 占位符",
-    )
-    parser.add_argument(
-        "--log-level",
-        type=str.upper,
-        choices=LOG_LEVELS,
-        default=cfg.log_level,
-        help="日志级别（默认：%(default)s）",
-    )
     args = parser.parse_args(argv)
 
     cfg.command = args.command
-    cfg.account_id = args.account_id
-    cfg.startup_chat_id = args.startup_chat_id
-    cfg.startup_text = args.startup_text
-    cfg.log_level = args.log_level
     return cfg
 
 

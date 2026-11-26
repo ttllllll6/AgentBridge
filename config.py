@@ -1,17 +1,12 @@
-"""工程配置：从 config.yaml 读取（OmegaConf 解析），环境变量可覆盖。"""
+"""工程配置：全部来自 config.yaml（OmegaConf 解析）。"""
 
 from __future__ import annotations
 
-import logging
-import os
-import shlex
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Optional
 
 from omegaconf import DictConfig, OmegaConf
-
-logger = logging.getLogger("weagent.config")
 
 BASE_DIR = Path(__file__).resolve().parent
 DEFAULT_CONFIG_FILE = BASE_DIR / "config.yaml"
@@ -30,49 +25,6 @@ DEFAULT_CC_SYSTEM_PROMPT = (
 )
 
 
-def _env_bool(raw: str) -> bool:
-    return raw.strip().lower() in ("1", "true", "yes", "on")
-
-
-def _env_tuple(raw: str) -> list[str]:
-    return [part for part in raw.replace(",", " ").split() if part]
-
-
-def _env_args(raw: str) -> list[str]:
-    return shlex.split(raw) if raw.strip() else []
-
-
-# 兼容原有环境变量：环境变量 > config.yaml
-_ENV_OVERRIDES: tuple[tuple[str, str, Callable[[str], Any]], ...] = (
-    ("WECHAT_ACCOUNT_ID", "account_id", str),
-    ("WECHAT_STARTUP_TEXT", "startup.text", str),
-    ("WECHAT_STARTUP_CHAT_ID", "startup.chat_id", str),
-    ("WECHAT_BOT_TOKEN", "token", str),
-    ("WECHAT_API_BASE_URL", "api_base_url", str),
-    ("WEAGENT_DATA_DIR", "paths.data_dir", str),
-    ("WEAGENT_REPLIES_FILE", "paths.replies_file", str),
-    ("WEAGENT_HISTORY_ENABLED", "history.enabled", _env_bool),
-    ("WEAGENT_HISTORY_DIR", "paths.history_dir", str),
-    ("WEAGENT_LOG_LEVEL", "logging.level", str),
-    ("WECHAT_CC_ENABLED", "cc.enabled", _env_bool),
-    ("WECHAT_CC_CLI", "cc.cli", str),
-    ("WECHAT_CC_WORKDIR", "cc.workdir", str),
-    ("WECHAT_CC_ALLOWED_USERS", "cc.allowed_users", _env_tuple),
-    ("WECHAT_CC_ALLOW_GROUPS", "cc.allow_groups", _env_bool),
-    ("WECHAT_CC_PERMISSION_MODE", "cc.permission_mode", str),
-    ("WECHAT_CC_RESTRICTED", "cc.restricted", _env_bool),
-    ("WECHAT_CC_TIMEOUT", "cc.timeout", float),
-    ("WECHAT_CC_MAX_BUDGET_USD", "cc.max_budget_usd", float),
-    ("WECHAT_CC_MAX_OUTPUT_CHARS", "cc.max_output_chars", int),
-    ("WECHAT_CC_MAX_CONCURRENT", "cc.max_concurrent", int),
-    ("WECHAT_CC_IDLE_TIMEOUT", "cc.idle_timeout", float),
-    ("WECHAT_CC_MODEL", "cc.model", str),
-    ("WECHAT_CC_SYSTEM_PROMPT", "cc.system_prompt", str),
-    ("WECHAT_CC_SETTINGS", "cc.settings", str),
-    ("WECHAT_CC_EXTRA_ARGS", "cc.extra_args", _env_args),
-)
-
-
 def load_yaml(path: Path) -> DictConfig:
     """用 OmegaConf 读取 YAML，``${...}`` 插值在取值时解析。"""
     try:
@@ -84,19 +36,6 @@ def load_yaml(path: Path) -> DictConfig:
     if not isinstance(cfg, DictConfig):
         raise ValueError(f"配置文件顶层必须是映射：{path}")
     return cfg
-
-
-def _apply_env_overrides(cfg: DictConfig) -> None:
-    for env_name, key, convert in _ENV_OVERRIDES:
-        raw = os.environ.get(env_name)
-        if raw is None:
-            continue
-        try:
-            value = convert(raw)
-        except (TypeError, ValueError):
-            logger.warning("环境变量 %s 的值无效，已忽略：%r", env_name, raw)
-            continue
-        OmegaConf.update(cfg, key, value, merge=False)
 
 
 def _resolve_path(value: str | Path) -> Path:
@@ -118,7 +57,7 @@ def _section(data: dict, name: str) -> dict:
 class Config:
     """回复重放 Bot 的运行配置（由 config.yaml 映射而来）。"""
 
-    # YAML 配置文件路径（用于后台启动时传给子进程）
+    # YAML 配置文件路径
     config_file: Path = DEFAULT_CONFIG_FILE
 
     # iLink Bot 账号标识：同一个 account_id 复用同一份登录态
@@ -167,17 +106,9 @@ class Config:
 
     @classmethod
     def load(cls, config_file: Optional[str | Path] = None) -> "Config":
-        """
-        读取 YAML 配置并应用环境变量覆盖。
-
-        优先级：命令行参数（main.py 中覆盖）> 环境变量 > config.yaml。
-        """
-        raw_path = config_file or os.environ.get(
-            "WEAGENT_CONFIG"
-        ) or DEFAULT_CONFIG_FILE
-        path = _resolve_path(raw_path)
+        """读取并解析 config.yaml。"""
+        path = _resolve_path(config_file or DEFAULT_CONFIG_FILE)
         cfg = load_yaml(path)
-        _apply_env_overrides(cfg)
         data = OmegaConf.to_container(cfg, resolve=True)
         if not isinstance(data, dict):
             raise ValueError(f"配置文件顶层必须是映射：{path}")

@@ -64,7 +64,7 @@ claude -p --output-format json --resume <uuid> ...
 
 - prompt 通过 **stdin** 传入，避免长参数和命令行转义问题；
 - 工作目录固定为 `BASE_DIR`（当前即 `/root/project/weAgent`），
-  可用 `WECHAT_CC_WORKDIR` 覆盖；
+  可用 `config.yaml` 的 `cc.workdir` 覆盖；
 - `--output-format json` 解析 `result`、`is_error`、`session_id`；
   解析失败时回退原始 stdout；
 - 每个微信会话生成独立的 UUID 和 Claude 会话，互不串上下文；
@@ -114,7 +114,7 @@ claude -p --output-format json --resume <uuid> ...
 - 默认单轮超时 300 秒；超时先 `SIGTERM` 整个进程组，5 秒后 `SIGKILL`；
 - 输出上限（如 8000 字）后截断；SDK 的 `send_text` 会自动分段发送；
 - 常见错误回复：
-  - 找不到 `claude` → “未找到本地 claude CLI，请检查 PATH 或 WECHAT_CC_CLI”；
+  - 找不到 `claude` → “未找到本地 claude CLI，请检查 PATH 或 cc.cli”；
   - 未授权用户 → “无权使用 /cc”；
   - CLI 非零退出 / `is_error` → 返回简要错误并记录 stderr；
   - 超时 → “超时已终止，可发送 /cc 重新开始”。
@@ -132,7 +132,7 @@ claude -p --output-format json --resume <uuid> ...
 
 `/cc` 等于让微信消息驱动本机 Claude 执行工具，必须显式限制：
 
-1. **用户白名单**：`WECHAT_CC_ALLOWED_USERS=wxid1,wxid2`。当前实现为
+1. **用户白名单**：`cc.allowed_users: [wxid1, wxid2]`。当前实现为
    **空 = 允许所有**（启动日志告警，方便个人 Bot 开箱即用）；建议配置。
    wxid 可从 `data/last_chat.json` 的 `chat_id` 获取。如要更严格，可改成
    空即拒绝。
@@ -148,31 +148,31 @@ claude -p --output-format json --resume <uuid> ...
    自建 MCP 工具，把权限请求发到微信并等待“允许/拒绝”。
    当前 v1 只能预授权，未预授权的工具会被自动拒绝。
 
-## 6. 配置项（已实现）
+## 6. 配置项（已实现，位于 `config.yaml`）
 
-| 环境变量 | 默认值 | 说明 |
+| 配置键 | 默认值 | 说明 |
 |---|---|---|
-| `WECHAT_CC_ENABLED` | `true` | 是否启用 `/cc` |
-| `WECHAT_CC_CLI` | `claude` | Claude CLI 路径 |
-| `WECHAT_CC_WORKDIR` | 项目根目录 | 推理工作目录 |
-| `WECHAT_CC_ALLOWED_USERS` | 空（允许所有，告警） | 允许使用 `/cc` 的 wxid，逗号分隔 |
-| `WECHAT_CC_PERMISSION_MODE` | `acceptEdits` | CLI 权限模式 |
-| `WECHAT_CC_RESTRICTED` | `true` | 是否加 `--restricted` |
-| `WECHAT_CC_TIMEOUT` | `300` | 单轮超时（秒） |
-| `WECHAT_CC_MAX_BUDGET_USD` | `10` | 单轮费用上限 |
-| `WECHAT_CC_MAX_OUTPUT_CHARS` | `8000` | 单轮输出截断长度 |
-| `WECHAT_CC_MAX_CONCURRENT` | `2` | 全局并发 Claude 进程数 |
-| `WECHAT_CC_IDLE_TIMEOUT` | `1800` | 会话空闲超时（秒） |
-| `WECHAT_CC_ALLOW_GROUPS` | `false` | 是否允许群聊使用 |
-| `WECHAT_CC_MODEL` | 空 | 指定模型 |
-| `WECHAT_CC_SYSTEM_PROMPT` | 见 `config.py` | 追加的系统提示 |
-| `WECHAT_CC_SETTINGS` | 自动探测 `$CLAUDE_CONFIG_DIR/settings.json` 或 `~/.claude/settings.json` | `--restricted` 下显式加载的 settings（鉴权/模型配置） |
-| `WECHAT_CC_EXTRA_ARGS` | 空 | 追加 CLI 参数（`shlex` 解析） |
+| `cc.enabled` | `true` | 是否启用 `/cc` |
+| `cc.cli` | `claude` | Claude CLI 路径 |
+| `cc.workdir` | `.` | 推理工作目录 |
+| `cc.allowed_users` | `[]`（允许所有，告警） | 允许使用 `/cc` 的 wxid 列表 |
+| `cc.permission_mode` | `acceptEdits` | CLI 权限模式 |
+| `cc.restricted` | `true` | 是否加 `--restricted` |
+| `cc.timeout` | `300` | 单轮超时（秒） |
+| `cc.max_budget_usd` | `10` | 单轮费用上限 |
+| `cc.max_output_chars` | `8000` | 单轮输出截断长度 |
+| `cc.max_concurrent` | `2` | 全局并发 Claude 进程数 |
+| `cc.idle_timeout` | `1800` | 会话空闲超时（秒） |
+| `cc.allow_groups` | `false` | 是否允许群聊使用 |
+| `cc.model` | 空 | 指定模型 |
+| `cc.system_prompt` | 见 `config.yaml` | 追加的系统提示 |
+| `cc.settings` | 自动探测 `$CLAUDE_CONFIG_DIR/settings.json` 或 `~/.claude/settings.json` | `--restricted` 下显式加载的 settings（鉴权/模型配置） |
+| `cc.extra_args` | `[]` | 追加 CLI 参数 |
 
 ## 7. 已实现改动
 
 - 新增 `cc.py`：会话管理、命令解析、Claude 子进程调用、取消/超时。
-- `config.py`：新增 `WECHAT_CC_*` 配置与解析。
+- `config.py`：读取 `config.yaml` 并映射为 `Config`。
 - `agent.py`：在 `chat()` 中优先路由 `/cc`、`/ccd` 和 CC 多轮消息；
   `on_stop()` 清理进程；新增 `abort_cc()`。
 - `main.py`：SIGTERM/Ctrl+C 时先 `abort_cc()`，避免子进程拖住退出。
@@ -202,6 +202,6 @@ claude -p --output-format json --resume <uuid> ...
 1. **权限**：`--restricted --permission-mode acceptEdits`（可读改项目、
    不能跑命令）；微信内逐次审批延后到 P2。
 2. **白名单**：为空时允许所有能发消息的人，但启动日志会告警；
-   建议配置 `WECHAT_CC_ALLOWED_USERS`。
+   建议配置 `cc.allowed_users`。
 3. **多轮范围**：v1 仅单聊，群聊默认禁用。
 4. **会话**：仅内存、30 分钟空闲超时、重启后需重新 `/cc`。

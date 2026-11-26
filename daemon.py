@@ -103,15 +103,7 @@ def start_background(cfg: Config) -> int:
     path = log_path(cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
 
-    command = [
-        sys.executable,
-        str(MAIN_SCRIPT),
-        "run",
-        f"--account-id={cfg.account_id}",
-        f"--startup-chat-id={cfg.startup_chat_id}",
-        f"--startup-text={cfg.startup_text}",
-        f"--log-level={cfg.log_level}",
-    ]
+    command = [sys.executable, str(MAIN_SCRIPT), "run"]
     env = os.environ.copy()
     env.setdefault("PYTHONUNBUFFERED", "1")
 

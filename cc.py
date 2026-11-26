@@ -56,8 +56,8 @@ class CCSessionManager:
 
         if config.cc_enabled and not self._allowed:
             logger.warning(
-                "WECHAT_CC_ALLOWED_USERS 未配置：/cc 对所有能给 Bot 发消息的用户开放；"
-                "建议配置 wxid 白名单"
+                "cc.allowed_users 未配置：/cc 对所有能给 Bot 发消息的用户开放；"
+                "建议在 config.yaml 中配置 wxid 白名单"
             )
 
     # ── 路由 ──
@@ -168,7 +168,7 @@ class CCSessionManager:
                 if cli is None:
                     return (
                         f"⚠️ 未找到本地 Claude CLI（{self._config.cc_cli}），"
-                        "请检查 PATH 或 WECHAT_CC_CLI。"
+                        "请检查 PATH 或 config.yaml 的 cc.cli。"
                     )
 
                 argv = self._build_argv(cli, session)
@@ -333,8 +333,7 @@ class CCSessionManager:
         if subtype == "error_max_budget_usd":
             return (
                 f"本轮预算已用尽（上限 ${self._config.cc_max_budget_usd:g}）。"
-                "可调大 config.yaml 的 cc.max_budget_usd 或环境变量 "
-                "WECHAT_CC_MAX_BUDGET_USD 后重试。"
+                "可调大 config.yaml 的 cc.max_budget_usd 后重试。"
             )
 
         errors = data.get("errors") if isinstance(data, dict) else None
@@ -415,7 +414,7 @@ class CCSessionManager:
             if user_id not in self._allowed:
                 return (
                     "无权使用 /cc。\n"
-                    f"请将以下 ID 加入 WECHAT_CC_ALLOWED_USERS：{user_id}"
+                    f"请将以下 ID 加入 config.yaml 的 cc.allowed_users：{user_id}"
                 )
         return None
 
