@@ -10,8 +10,10 @@ from typing import Optional
 from wechat_agent_sdk import Agent, ChatRequest, ChatResponse
 from wechat_agent_sdk.transport import WeChatTransport
 
+import gitinfo
 from cc import CCSessionManager
-from config import Config
+from config import BASE_DIR, Config
+from history import ChatHistoryStore
 from state import LastChatStore
 
 logger = logging.getLogger("weagent.agent")
@@ -29,9 +31,10 @@ class ReplyReplayAgent(Agent):
     简易“回复重放”Agent：
 
     - 收到消息后原样回复；命中 ``replies.json`` 的规则则回复固定内容；
+    - 收到的消息和回复按 ISO 周记录到 ``history_dir``；
     - ``/cc <prompt>`` 调用本地 Claude CLI 推理，之后的消息继续多轮，
       ``/ccd`` 结束会话；
-    - 工程启动时发送“机器人已启动 / 账号 / 时间”通知；
+    - 工程启动时发送“机器人已启动 / 账号 / 时间 / 最近提交”通知；
     - 目标会话优先取配置的 ``startup_chat_id``，否则取最近一次会话；
     - 没有可用目标时，在收到下一条消息时补发启动通知。
     """
@@ -39,6 +42,9 @@ class ReplyReplayAgent(Agent):
     def __init__(self, config: Config, store: LastChatStore):
         self._config = config
         self._store = store
+        self._history = ChatHistoryStore(
+            config.history_dir, enabled=config.history_enabled
+        )
         self._transport: Optional[WeChatTransport] = None
         self._rules = self._load_rules(config.replies_file)
         self._announce_pending = False
@@ -75,10 +81,11 @@ class ReplyReplayAgent(Agent):
             self._announce_pending = True
 
     async def chat(self, request: ChatRequest) -> ChatResponse:
-        """处理一条消息：记录会话 -> （必要时补发启动） -> 重放回复。"""
+        """处理一条消息：记录会话 / 聊天历史 -> （必要时补发启动） -> 重放回复。"""
         raw = request.raw or {}
         context_token = str(raw.get("context_token", ""))
         self._store.save(request.conversation_id, context_token)
+        self._record_history("user", self._describe_message(request), request)
 
         prefix: Optional[str] = None
         if self._announce_pending:
@@ -103,6 +110,8 @@ class ReplyReplayAgent(Agent):
             reply = f"{prefix}\n\n{reply}"
         elif prefix:
             reply = prefix
+        if reply:
+            self._record_history("bot", reply, request)
         return ChatResponse(text=reply)
 
     async def on_stop(self) -> None:
@@ -132,12 +141,38 @@ class ReplyReplayAgent(Agent):
         logger.info("已尝试向 %s 发送启动通知", chat_id)
         return True
 
+    def _record_history(self, role: str, text: str, request: ChatRequest) -> None:
+        """把一条消息写入按周保存的聊天历史；失败不影响正常回复。"""
+        self._history.record(
+            role,
+            text,
+            chat_id=request.conversation_id,
+            sender_id=request.sender_id or "",
+            group_id=request.group_id or "",
+        )
+
+    @staticmethod
+    def _describe_message(request: ChatRequest) -> str:
+        """历史记录用的消息文本：非文本消息用类型占位，避免出现空记录。"""
+        text = request.text or ""
+        if text.strip():
+            return text
+        if request.media is not None:
+            return f"[{request.media.type}]"
+        return "[非文本消息]"
+
     def _render_startup_text(self) -> str:
-        """渲染启动通知的 {account_id} 和 {time} 占位符。"""
+        """渲染启动通知的账号 / 时间 / 最近提交占位符。"""
+        template = self._config.startup_text
+        git_time = git_message = ""
+        if "{git_time}" in template or "{git_message}" in template:
+            git_time, git_message = gitinfo.last_commit(BASE_DIR)
         return (
-            self._config.startup_text
+            template
             .replace("{account_id}", self._config.account_id)
             .replace("{time}", datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+            .replace("{git_time}", git_time or "未知")
+            .replace("{git_message}", git_message or "未知")
         )
 
     def _replay_text(self, text: str) -> str:

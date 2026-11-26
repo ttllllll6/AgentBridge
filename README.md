@@ -4,7 +4,7 @@
 
 - 收到消息后**原样重放**回复（可选的固定回复规则见 `replies.json`）；
 - `/cc <prompt>` 调用本地 Claude CLI 进行多轮推理，`/ccd` 结束会话；
-- 工程启动时向目标会话发送 **“机器人已启动 / 账号 / 时间”** 通知；
+- 工程启动时向目标会话发送 **“机器人已启动 / 账号 / 时间 / 最近提交”** 通知；
 - 首次运行自动输出登录链接（未安装 `qrcode` 时），登录态自动保存在 `~/.wechat-agent-sdk/`。
 
 > 非官方微信接口，仅用于学习研究。请遵守平台规则，勿用于群发或骚扰。
@@ -15,14 +15,18 @@
 weAgent/
 ├── main.py           # 入口：命令分发、装配 Bot、启停
 ├── daemon.py         # 后台运行管理（PID、start/stop/restart/status）
-├── config.py         # 配置（环境变量 + 命令行）
+├── config.py         # 配置加载：config.yaml + 环境变量 / 命令行覆盖
+├── config.yaml       # 运行配置（OmegaConf，支持 ${...} 插值）
 ├── agent.py          # ReplyReplayAgent：重放回复 + 启动通知 + 消息路由
 ├── cc.py             # /cc 多轮 Claude CLI 会话管理
 ├── state.py          # 记录最近会话，供下次启动时发送“启动”
+├── history.py        # 聊天历史，按 ISO 周写入 data/history/
+├── gitinfo.py        # 读取最后一次 Git 提交（时间 + 信息）
 ├── replies.json      # 固定回复规则（可选）
 ├── requirements.txt
 └── data/             # 运行时自动生成
     ├── last_chat.json  # 最近会话
+    ├── history/        # 按周保存的聊天记录（2026-W48.json …）
     ├── weagent.pid     # 后台进程 PID
     └── weagent.log     # 后台进程日志
 ```
@@ -71,16 +75,20 @@ python3 main.py restart   # 重启
 3. 都没有时：给机器人随便发一条消息，机器人会先补发启动通知，再重放你的
    消息。此后该会话会被记录，下次启动即可自动收到通知。
 
-默认通知内容（`WECHAT_STARTUP_TEXT` 可覆盖，支持 `{account_id}`、`{time}`
-占位符）：
+默认通知内容（`WECHAT_STARTUP_TEXT` 可覆盖，支持 `{account_id}`、`{time}`、
+`{git_time}`、`{git_message}` 占位符）：
 
 ```
 机器人已启动
 账号：{account_id}
 时间：{time}
+最近提交：{git_time}
+提交信息：{git_message}
 ```
 
-`账号` 取自 `--account-id` / `WECHAT_ACCOUNT_ID`，`时间` 为发送时的本地时间。
+`账号` 取自 `--account-id` / `WECHAT_ACCOUNT_ID`，`时间` 为发送时的本地时间；
+`最近提交` / `提交信息` 读取工程目录最后一次 Git 提交的时间和标题，
+读取失败（如未安装 Git、非 Git 仓库）时显示“未知”。
 
 想手动指定会话，可先运行一次并给机器人发条消息，然后查看
 `data/last_chat.json` 里的 `chat_id`，再用 `--startup-chat-id` 固定下来。
@@ -95,6 +103,35 @@ python3 main.py restart   # 重启
   "帮助": "发送任意文字，我会原样重放。"
 }
 ```
+
+## 聊天历史
+
+收到的消息和 Bot 的回复会按 ISO 周记录到 `data/history/2026-W48.json`：
+
+```json
+{
+  "week": "2026-W48",
+  "start": "2026-11-23",
+  "end": "2026-11-29",
+  "messages": [
+    {
+      "time": "2026-11-26T14:19:10+08:00",
+      "role": "user",
+      "chat_id": "wxid_xxx",
+      "sender_id": "",
+      "group_id": "",
+      "text": "你好"
+    }
+  ]
+}
+```
+
+- 每收到一条消息就重写当周文件；消息量大时可自行清理旧的周文件；
+- 写入失败只记日志，不影响正常回复；
+- 无法解析的周文件会备份为 `2026-W48.json.corrupt-<时间戳>`，然后重新开始记录；
+- 图片 / 语音等非文本消息以 `[image]`、`[audio]` 等占位记录；
+- 主动发送的启动通知不经过消息回调，暂不记录；
+- 通过 `WEAGENT_HISTORY_ENABLED=false` 关闭，`WEAGENT_HISTORY_DIR` 修改目录。
 
 ## Claude CLI 多轮推理（/cc）
 
@@ -142,21 +179,27 @@ claude auth status
 
 - 会话只保存在内存，重启 Bot 后需要重新 `/cc`；
 - 默认 30 分钟无活动自动结束；
-- 单轮默认超时 300 秒、预算 0.5 美元、全局并发 2。
+- 单轮默认超时 300 秒、预算 10 美元、全局并发 2。
 
 修改代码后需要重启 Bot 才会生效：`python3 main.py restart`。
 
 ## 配置项
 
+默认从工程根目录的 `config.yaml` 读取（`WEAGENT_CONFIG` 可指定其他文件），
+覆盖顺序为：命令行参数 > 环境变量 > `config.yaml`。下表的环境变量用于临时覆盖。
+
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
+| `WEAGENT_CONFIG` | `./config.yaml` | 配置文件路径 |
 | `WECHAT_ACCOUNT_ID` | `reply-replay` | 账号标识，同一标识复用登录态 |
-| `WECHAT_STARTUP_TEXT` | 见上方模板 | 启动通知内容，支持 `{account_id}`、`{time}` |
+| `WECHAT_STARTUP_TEXT` | 见上方模板 | 启动通知内容，支持 `{account_id}`、`{time}`、`{git_time}`、`{git_message}` |
 | `WECHAT_STARTUP_CHAT_ID` | 空 | 启动通知的目标会话 id |
 | `WECHAT_BOT_TOKEN` | 空 | 直接注入 token，设置后跳过扫码登录 |
 | `WECHAT_API_BASE_URL` | SDK 默认 | 自定义 iLink API 地址 |
-| `WEAGENT_DATA_DIR` | `./data` | 状态文件目录 |
+| `WEAGENT_DATA_DIR` | `./data` | 数据目录（状态、日志、聊天历史） |
 | `WEAGENT_REPLIES_FILE` | `./replies.json` | 固定回复规则文件 |
+| `WEAGENT_HISTORY_ENABLED` | `true` | 是否记录聊天历史 |
+| `WEAGENT_HISTORY_DIR` | `<data>/history` | 聊天历史目录 |
 | `WEAGENT_LOG_LEVEL` | `INFO` | 日志级别 |
 
 对应的命令行参数：`--account-id`、`--startup-chat-id`、`--startup-text`、
@@ -174,7 +217,7 @@ claude auth status
 | `WECHAT_CC_PERMISSION_MODE` | `acceptEdits` | CLI 权限模式 |
 | `WECHAT_CC_RESTRICTED` | `true` | 是否加 `--restricted` |
 | `WECHAT_CC_TIMEOUT` | `300` | 单轮超时（秒） |
-| `WECHAT_CC_MAX_BUDGET_USD` | `0.5` | 单轮费用上限（0 表示不限制） |
+| `WECHAT_CC_MAX_BUDGET_USD` | `10` | 单轮费用上限（0 表示不限制） |
 | `WECHAT_CC_MAX_OUTPUT_CHARS` | `8000` | 单轮输出截断长度 |
 | `WECHAT_CC_MAX_CONCURRENT` | `2` | 全局并发 Claude 进程数 |
 | `WECHAT_CC_IDLE_TIMEOUT` | `1800` | 会话空闲超时（秒） |

@@ -1,2 +1,4 @@
 # 不安装 qrcode：SDK 登录时会直接打印登录链接，而不是在终端画二维码
 wechat-agent-sdk>=0.2.1
+# config.yaml 解析
+omegaconf>=2.4

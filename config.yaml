@@ -1,0 +1,61 @@
+# weAgent 运行配置（OmegaConf 解析，支持 ${paths.data_dir} 这类插值）
+# 覆盖顺序：命令行参数 > 环境变量 > 本文件；相对路径以工程目录为基准。
+
+# iLink Bot 账号标识：同一个 account_id 复用同一份登录态
+account_id: reply-replay
+
+# 可选：直接注入 bot token（设置后不再走扫码登录）
+token: ""
+# 可选：自定义 iLink API 地址
+api_base_url: ""
+
+startup:
+  # 启动通知内容，支持 {account_id}、{time}、{git_time}、{git_message}
+  text: |
+    机器人已启动
+    账号：{account_id}
+    时间：{time}
+    最近提交：{git_time}
+    提交信息：{git_message}
+  # 启动通知的目标会话（wxid / 群 id）；留空则使用最近一次会话
+  chat_id: ""
+
+paths:
+  data_dir: data
+  replies_file: replies.json
+  state_file: ${paths.data_dir}/last_chat.json
+  history_dir: ${paths.data_dir}/history
+
+history:
+  # 是否按 ISO 周把聊天记录写入 paths.history_dir
+  enabled: true
+
+logging:
+  level: INFO
+
+cc:
+  enabled: true
+  cli: claude
+  # Claude CLI 的工作目录，相对路径以工程目录为基准
+  workdir: .
+  # 允许使用 /cc 的 wxid 白名单；留空表示不限制（启动日志会告警）
+  allowed_users: []
+  allow_groups: false
+  permission_mode: acceptEdits
+  restricted: true
+  # 单轮超时（秒）
+  timeout: 300
+  # 单轮费用上限（美元，0 表示不限制）
+  max_budget_usd: 10
+  # 单轮回复截断长度（字符）
+  max_output_chars: 8000
+  max_concurrent: 2
+  # 会话空闲超时（秒）
+  idle_timeout: 1800
+  model: ""
+  system_prompt: |
+    你正在通过微信与用户对话。回答尽量简洁、使用纯文本，避免 Markdown 表格和冗长的代码块。
+  # --restricted 下显式传给 CLI 的 settings 文件；留空则自动探测
+  settings: ""
+  # 追加的 CLI 参数（列表，等价于原 shlex 解析）
+  extra_args: []

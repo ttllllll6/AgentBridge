@@ -259,7 +259,15 @@ class CCSessionManager:
         stderr: bytes,
     ) -> str:
         raw_out = _ANSI_RE.sub("", stdout.decode("utf-8", "replace")).strip()
-        raw_err = _ANSI_RE.sub("", stderr.decode("utf-8", "replace")).strip()
+        # 自定义模型名（如 deepseek-*）不在 CLI 内置模型表里，CLI 每个进程都会
+        # 往 stderr 打一条告警；它与真实失败无关，兜底展示时过滤掉。
+        raw_err = "\n".join(
+            line
+            for line in _ANSI_RE.sub(
+                "", stderr.decode("utf-8", "replace")
+            ).splitlines()
+            if not line.startswith("[claude-code:unrecognized_model]")
+        ).strip()
         data = self._parse_json(raw_out)
 
         result = ""
@@ -298,15 +306,18 @@ class CCSessionManager:
             )
 
         if is_error:
-            detail = result or raw_err or "未知错误"
+            detail = self._error_detail(data, result, raw_err)
             detail = self._truncate(detail, 1500)
             logger.warning(
-                "CC turn error: chat=%s rc=%s detail=%s",
+                "CC turn error: chat=%s rc=%s subtype=%s detail=%s",
                 session.key,
                 proc.returncode,
+                data.get("subtype") if isinstance(data, dict) else None,
                 detail,
             )
-            return f"⚠️ Claude 调用失败：{detail}"
+            reply = f"⚠️ Claude 调用失败：{detail}"
+            logger.info("CC reply sent: chat=%s text=%s", session.key, reply)
+            return reply
 
         if proc.returncode == 0:
             session.session_created = True
@@ -315,6 +326,21 @@ class CCSessionManager:
         if not result:
             result = raw_out or "（Claude 没有返回内容）"
         return self._truncate(result)
+
+    def _error_detail(self, data, result: str, raw_err: str) -> str:
+        """提取失败原因：优先使用 CLI 的结构化错误字段。"""
+        subtype = data.get("subtype") if isinstance(data, dict) else None
+        if subtype == "error_max_budget_usd":
+            return (
+                f"本轮预算已用尽（上限 ${self._config.cc_max_budget_usd:g}）。"
+                "可调大 config.yaml 的 cc.max_budget_usd 或环境变量 "
+                "WECHAT_CC_MAX_BUDGET_USD 后重试。"
+            )
+
+        errors = data.get("errors") if isinstance(data, dict) else None
+        if isinstance(errors, list) and errors:
+            return "; ".join(str(item) for item in errors)
+        return result or raw_err or "未知错误"
 
     # ── 进程管理 ──
 

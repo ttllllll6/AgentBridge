@@ -53,7 +53,7 @@ claude -p --output-format json \
   --session-id <uuid> \
   --permission-mode acceptEdits --restricted \
   --settings ~/.claude/settings.json \
-  --max-budget-usd 0.50 \
+  --max-budget-usd 10 \
   --append-system-prompt "你通过微信回复，答案尽量简洁，纯文本。"
 
 # 后续轮：续接同一 session
@@ -140,7 +140,7 @@ claude -p --output-format json --resume <uuid> ...
 3. **权限模式**：默认 `--restricted --permission-mode acceptEdits`——
    可读写项目文件，但禁止 Bash 等执行类工具，且文件工具限制在工作目录。
    确需跑测试时再通过配置放开。
-4. **成本限制**：`--max-budget-usd` 默认 0.5 美元/轮，可配置。
+4. **成本限制**：`--max-budget-usd` 默认 10 美元/轮，可配置。
 5. **群聊**：v1 直接禁用 `/cc`，避免多人共享上下文；后续可按
    `(群, 发送者)` 隔离。
 6. **并发与限流**：全局并发上限、单轮超时、输出截断。
@@ -159,7 +159,7 @@ claude -p --output-format json --resume <uuid> ...
 | `WECHAT_CC_PERMISSION_MODE` | `acceptEdits` | CLI 权限模式 |
 | `WECHAT_CC_RESTRICTED` | `true` | 是否加 `--restricted` |
 | `WECHAT_CC_TIMEOUT` | `300` | 单轮超时（秒） |
-| `WECHAT_CC_MAX_BUDGET_USD` | `0.5` | 单轮费用上限 |
+| `WECHAT_CC_MAX_BUDGET_USD` | `10` | 单轮费用上限 |
 | `WECHAT_CC_MAX_OUTPUT_CHARS` | `8000` | 单轮输出截断长度 |
 | `WECHAT_CC_MAX_CONCURRENT` | `2` | 全局并发 Claude 进程数 |
 | `WECHAT_CC_IDLE_TIMEOUT` | `1800` | 会话空闲超时（秒） |

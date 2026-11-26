@@ -36,8 +36,8 @@ RELOGIN_DELAY = 5.0
 
 
 def build_config(argv: Optional[Sequence[str]] = None) -> Config:
-    """读取环境变量，并允许命令行参数覆盖。"""
-    cfg = Config.from_env()
+    """读取 config.yaml / 环境变量，并允许命令行参数覆盖。"""
+    cfg = Config.load()
 
     parser = argparse.ArgumentParser(
         prog="weAgent",
@@ -64,7 +64,8 @@ def build_config(argv: Optional[Sequence[str]] = None) -> Config:
     parser.add_argument(
         "--startup-text",
         default=cfg.startup_text,
-        help="启动通知内容，支持 {account_id}、{time} 占位符",
+        help="启动通知内容，支持 {account_id}、{time}、{git_time}、"
+        "{git_message} 占位符",
     )
     parser.add_argument(
         "--log-level",
@@ -181,8 +182,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     logging.basicConfig(
         level=getattr(logging, cfg.log_level, logging.INFO),
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
-        datefmt="%H:%M:%S",
+        datefmt="%Y-%m-%d %H:%M:%S",
     )
+    # 轮询请求日志会淹没业务日志，只在需要排查网络时打开 DEBUG
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
     actions = {
         "run": run_foreground,
