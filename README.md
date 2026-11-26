@@ -38,6 +38,16 @@ cd /root/project/weAgent
 python3 -m pip install -r requirements.txt
 ```
 
+## 测试
+
+```bash
+python3 -m pip install -r requirements-dev.txt
+python3 -m pytest
+```
+
+测试覆盖 `config` / `history` / `state` / `gitinfo` / `agent` / `cc` / `daemon` / `main`，
+通过 `pytest.ini` 与 `.coveragerc` 强制要求覆盖率不低于 90%。
+
 ## 运行
 
 ### 前台运行
