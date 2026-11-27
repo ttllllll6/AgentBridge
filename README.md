@@ -4,6 +4,8 @@
 
 - 收到消息后**原样重放**回复（可选的固定回复规则见 `replies.json`）；
 - `/cc <prompt>` 调用本地 Claude CLI 进行多轮推理，`/ccd` 结束会话；
+- `/q` 查询挂起的 CC 会话，`/r [序号]` 恢复到指定会话（默认最近一次）；
+- `/path <目录>, <问题>` 在指定工作目录新建 CC 会话；
 - 工程启动时向目标会话发送 **“机器人已启动 / 账号 / 时间 / 最近提交”** 通知；
 - 首次运行自动输出登录链接（未安装 `qrcode` 时），登录态自动保存在 `~/.wechat-agent-sdk/`。
 
@@ -18,7 +20,8 @@ weAgent/
 ├── config.py         # 配置加载：读取并校验 config.yaml
 ├── config.yaml       # 运行配置（OmegaConf，支持 ${...} 插值）
 ├── agent.py          # ReplyReplayAgent：重放回复 + 启动通知 + 消息路由
-├── cc.py             # /cc 多轮 Claude CLI 会话管理
+├── cc.py             # /cc 多轮 Claude CLI 会话管理（含 /q、/r）
+├── cc_sessions.py    # 挂起会话持久化，供 /q 查询、/r 恢复
 ├── state.py          # 记录最近会话，供下次启动时发送“启动”
 ├── history.py        # 聊天历史，按 ISO 周写入 data/history/
 ├── gitinfo.py        # 读取最后一次 Git 提交（时间 + 信息）
@@ -26,6 +29,7 @@ weAgent/
 ├── requirements.txt
 └── data/             # 运行时自动生成
     ├── last_chat.json  # 最近会话
+    ├── cc_sessions.json # 挂起（可恢复）的 CC 会话
     ├── history/        # 按周保存的聊天记录（2026-W48.json …）
     ├── weagent.pid     # 后台进程 PID
     └── weagent.log     # 后台进程日志
@@ -45,7 +49,8 @@ python3 -m pip install -r requirements-dev.txt
 python3 -m pytest
 ```
 
-测试覆盖 `config` / `history` / `state` / `gitinfo` / `agent` / `cc` / `daemon` / `main`，
+测试覆盖 `config` / `history` / `state` / `gitinfo` / `agent` / `cc` /
+`cc_sessions` / `daemon` / `main`，
 通过 `pytest.ini` 与 `.coveragerc` 强制要求覆盖率不低于 90%。
 
 ## 运行
@@ -157,17 +162,34 @@ claude auth status
 /cc 看一下 main.py 的命令分发逻辑
 ……之后直接发消息，继续同一会话……
 /ccd
+/q              # 列出挂起的会话（序号 + 第一次提问）
+/r              # 恢复最近一次挂起的会话
+/r 2            # 恢复列表中第 2 个会话
+/path /root/project/other, 看一下这个工程   # 在指定目录开新会话
 ```
 
 - `/cc <prompt>`：新建 CC 会话并立即推理；
 - `/cc`：只进入 CC 模式，等待下一条消息；
 - CC 模式下普通消息自动续接同一 Claude 会话（`--resume`）；
 - `/ccd`：结束会话；如果正在推理，会终止子进程；
+- `/q`：列出当前会话挂起的记录，显示序号和第一次提问；
+- `/r [序号]`：恢复指定会话（不传序号时恢复最近一次）；恢复后直接发消息即可
+  续接原上下文，无需重新 `/cc`；
+- `/path <目录>, <问题>`：在指定目录新建会话并立即推理；中英文逗号均可，
+  以第一个逗号分隔目录和问题（目录本身可以含空格）。不写问题则只进入该目录
+  的 CC 模式；相对路径以 `cc.workdir` 为基准。目录不存在或不是目录会返回错误；
+- 每个会话记住自己的工作目录，`/q`、`/r` 恢复时会回到原目录执行（Claude
+  会话按工作目录隔离）；
+- 会话结束（`/ccd`）、空闲超时、被新的 `/cc` 替换或 Bot 正常退出 / 重启时，
+  会话会挂起并写入 `data/cc_sessions.json`；挂起记录按会话隔离，每个会话
+  最多保留 20 条；
 - 退出 CC 模式后恢复原来的回复重放逻辑。
 
 ### 工作目录与权限
 
 - 默认工作目录为项目根目录，可用 `cc.workdir` 修改；
+- `/cc` 始终使用 `cc.workdir`；`/path` 只影响本次新建的会话，恢复时沿用
+  会话原来的工作目录；
 - 默认调用参数为 `--restricted --permission-mode acceptEdits`：
   - 可以读取、修改项目内文件；
   - 不提供 Bash 等执行类工具；
@@ -181,13 +203,16 @@ claude auth status
 
 - `cc.allowed_users` 为空时，**所有能给 Bot 发消息的人都能使用
   `/cc`**，启动日志会告警；建议在 `config.yaml` 中配置 wxid 白名单；
-- CC 能读取和修改项目文件，请在可信环境中使用；
+- `/path` 允许用消息指定任意已存在目录作为 CC 工作目录，请只对可信用户开放；
+- CC 能读取和修改工作目录中的文件，请在可信环境中使用；
 - 群聊默认禁用。
 
 ### 会话限制
 
-- 会话只保存在内存，重启 Bot 后需要重新 `/cc`；
-- 默认 30 分钟无活动自动结束；
+- 活动会话只保存在内存；结束 / 超时 / 重启时会转为挂起记录（`/q` 可查），
+  用 `/r` 恢复后继续使用；
+- 默认 30 分钟无活动自动结束（下次消息到达时判定并挂起）；
+- 挂起记录最多保留 20 条/会话，超出后丢弃最旧的记录；
 - 单轮默认超时 300 秒、预算 10 美元、全局并发 2。
 
 修改代码或 `config.yaml` 后需要重启 Bot 才会生效：`python3 main.py restart`。
@@ -207,6 +232,7 @@ claude auth status
 | `paths.data_dir` | `data` | 数据目录（状态、日志、聊天历史） |
 | `paths.replies_file` | `replies.json` | 固定回复规则文件 |
 | `paths.history_dir` | `${paths.data_dir}/history` | 聊天历史目录 |
+| `paths.cc_sessions_file` | `${paths.data_dir}/cc_sessions.json` | 挂起会话记录文件 |
 | `history.enabled` | `true` | 是否记录聊天历史 |
 | `logging.level` | `INFO` | 日志级别 |
 

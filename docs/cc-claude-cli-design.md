@@ -17,8 +17,11 @@
 |---|---|
 | `/cc <prompt>` | 新建 CC 会话，把 prompt 交给本地 `claude` CLI 推理，进入多轮模式 |
 | `/cc`（不带 prompt） | 只新建会话并进入多轮模式，等待下一条消息 |
+| `/path <目录>, <问题>` | 在指定工作目录新建会话并推理；目录不存在/不是目录时报错 |
 | 多轮模式下的普通消息 | 自动转发到同一 Claude 会话（`--resume`） |
-| `/ccd` | 终止正在运行的推理，结束并清除该会话 |
+| `/ccd` | 终止正在运行的推理，结束会话（转为挂起） |
+| `/q` | 列出当前会话的挂起记录：序号 + 第一次提问 |
+| `/r [序号]` | 恢复指定挂起会话；不传序号时恢复最近一次 |
 | 非 CC 模式的普通消息 | 保持现有“回复重放”逻辑不变 |
 
 示例：
@@ -35,7 +38,7 @@ Bot:  已结束 CC 会话
 
 ### 命令解析约定
 
-- 命令按行首 token 匹配：`/cc`、`/ccd`，大小写敏感；
+- 命令按行首 token 匹配：`/cc`、`/ccd`、`/q`、`/r`、`/path`，大小写敏感；
 - `/cc` 后剩余全部文本作为第一轮 prompt；
 - CC 模式下仅拦截 `/cc` 和 `/ccd`，其余消息（包括其他 `/` 开头文本）
   转发给 Claude；
@@ -87,8 +90,11 @@ claude -p --output-format json --resume <uuid> ...
   CCSession:
     key              # conversation_id（群聊时为 conversation_id:sender_id）
     uuid             # 第一轮 --session-id 使用
+    workdir          # 本会话的工作目录（/path 可覆盖，默认 cc.workdir）
     created_at
     last_active
+    first_prompt     # 第一次提问，/q 展示
+    started_at       # 会话创建时间（挂起记录的 created_at）
     session_created  # 是否可 --resume
     last_ok          # 最近一轮是否成功
     busy             # 当前是否有轮次在跑
@@ -104,8 +110,12 @@ claude -p --output-format json --resume <uuid> ...
 - **`/ccd` 必须在拿锁之前处理**，否则会被正在运行的推理卡住；
   它直接标记取消并终止进程组。
 - Bot 退出时（`on_stop`）终止所有 CC 子进程，防止遗留。
-- 会话仅存内存，重启后需重新 `/cc`；后续可持久化到
-  `data/cc_sessions.json`。
+- 活动会话仅存内存；`/ccd`、空闲超时、被新 `/cc` 替换、Bot 退出时，
+  已成功创建的会话写入 `data/cc_sessions.json`（`cc_sessions.py`）：
+  - `/q` 按会话 key 列出挂起记录（最近的在前），显示序号和第一次提问；
+  - `/r [序号]` 用原 uuid 重建会话（`session_created=True`，后续走
+    `--resume`），不传序号时恢复最近一次；
+  - 每个会话最多保留 20 条挂起记录，避免文件无限增长。
 
 ## 4. 进程、超时与错误处理
 
@@ -136,7 +146,9 @@ claude -p --output-format json --resume <uuid> ...
    **空 = 允许所有**（启动日志告警，方便个人 Bot 开箱即用）；建议配置。
    wxid 可从 `data/last_chat.json` 的 `chat_id` 获取。如要更严格，可改成
    空即拒绝。
-2. **工作目录**：只允许项目目录，不开放 `--add-dir`，不接受消息里指定路径。
+2. **工作目录**：默认只使用 `cc.workdir`（项目目录），不开放 `--add-dir`；
+   `/path` 允许在消息里指定其他已存在目录，属于放宽项，建议配合
+   `cc.allowed_users` 白名单使用。
 3. **权限模式**：默认 `--restricted --permission-mode acceptEdits`——
    可读写项目文件，但禁止 Bash 等执行类工具，且文件工具限制在工作目录。
    确需跑测试时再通过配置放开。
@@ -172,7 +184,12 @@ claude -p --output-format json --resume <uuid> ...
 ## 7. 已实现改动
 
 - 新增 `cc.py`：会话管理、命令解析、Claude 子进程调用、取消/超时。
-- `config.py`：读取 `config.yaml` 并映射为 `Config`。
+- 新增 `cc_sessions.py`：挂起会话持久化（`/q` 查询、`/r` 恢复）。
+- `cc.py` 新增 `/path <目录>, <问题>`：每个 `CCSession` 记录自己的
+  `workdir`，子进程 `cwd` 使用该目录；挂起记录同时保存 `workdir`，
+  恢复时回到原目录（Claude 会话按目录隔离）。
+- `config.py`：读取 `config.yaml` 并映射为 `Config`；新增
+  `paths.cc_sessions_file`。
 - `agent.py`：在 `chat()` 中优先路由 `/cc`、`/ccd` 和 CC 多轮消息；
   `on_stop()` 清理进程；新增 `abort_cc()`。
 - `main.py`：SIGTERM/Ctrl+C 时先 `abort_cc()`，避免子进程拖住退出。
@@ -195,7 +212,10 @@ claude -p --output-format json --resume <uuid> ...
 |---|---|
 | P0（已完成） | 命令解析、单轮调用、会话创建、白名单、超时、错误处理 |
 | P1（已完成） | 多轮 `--resume`、`/ccd` 取消、忙碌拒绝、空闲清理、输出截断 |
-| P2（待做） | **微信内权限审批（`--permission-prompt-tool` + MCP）**、流式进度、会话持久化、费用/耗时统计、群聊按发送者隔离 |
+| P2（待做） | **微信内权限审批（`--permission-prompt-tool` + MCP）**、流式进度、费用/耗时统计、群聊按发送者隔离 |
+
+> 会话持久化已提前完成：结束 / 超时 / 重启时写入 `data/cc_sessions.json`，
+> `/q` 查询、`/r` 恢复。
 
 ## 10. 已采用的默认值
 
@@ -204,4 +224,5 @@ claude -p --output-format json --resume <uuid> ...
 2. **白名单**：为空时允许所有能发消息的人，但启动日志会告警；
    建议配置 `cc.allowed_users`。
 3. **多轮范围**：v1 仅单聊，群聊默认禁用。
-4. **会话**：仅内存、30 分钟空闲超时、重启后需重新 `/cc`。
+4. **会话**：活动会话仅内存、30 分钟空闲超时；结束 / 超时 / 重启后挂起，
+   可用 `/q` 查询、`/r` 恢复。

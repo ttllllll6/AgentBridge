@@ -21,6 +21,7 @@ paths:
   replies_file: @TMP@/replies.json
   state_file: ${paths.data_dir}/last_chat.json
   history_dir: ${paths.data_dir}/history
+  cc_sessions_file: ${paths.data_dir}/cc_sessions.json
 history:
   enabled: false
 logging:
@@ -73,6 +74,7 @@ def test_load_full_config(tmp_path):
     assert cfg.state_file == data_dir / "last_chat.json"
     assert cfg.replies_file == tmp_path / "replies.json"
     assert cfg.history_dir == data_dir / "history"
+    assert cfg.cc_sessions_file == data_dir / "cc_sessions.json"
     assert cfg.history_enabled is False
     assert cfg.log_level == "DEBUG"
     assert cfg.cc_enabled is True
@@ -102,6 +104,10 @@ def test_load_minimal_config_uses_defaults(tmp_path):
     assert cfg.startup_text == config_mod.DEFAULT_STARTUP_TEXT
     assert cfg.history_enabled is True
     assert cfg.state_file == config_mod.BASE_DIR / "data" / "last_chat.json"
+    assert (
+        cfg.cc_sessions_file
+        == config_mod.BASE_DIR / "data" / "cc_sessions.json"
+    )
     assert cfg.cc_max_budget_usd == 10.0
     assert cfg.cc_allowed_users == ()
     assert cfg.cc_extra_args == ()

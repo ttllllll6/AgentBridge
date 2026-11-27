@@ -17,6 +17,7 @@ from typing import Optional
 
 from wechat_agent_sdk import ChatRequest
 
+from cc_sessions import SuspendedSessionStore, now_iso
 from config import Config
 
 logger = logging.getLogger("weagent.cc")
@@ -24,8 +25,17 @@ logger = logging.getLogger("weagent.cc")
 _ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 _NO_SESSION_REPLY = "当前没有进行中的 CC 会话。"
+_NO_SUSPENDED_REPLY = "当前没有挂起的会话。"
 _BUSY_REPLY = "上一条 CC 推理还在处理中，请稍候；发送 /ccd 可终止。"
 _ENTERED_REPLY = "已进入 CC 模式，请直接发送内容；发送 /ccd 结束。"
+_PATH_USAGE_REPLY = (
+    "用法：/path <目录>, <问题>（中英文逗号均可）。"
+    "例如：/path /root/project, 看一下这个工程。"
+)
+_PATH_ENTERED_REPLY = (
+    "已进入 CC 模式（工作目录：{workdir}），"
+    "请直接发送内容；发送 /ccd 结束。"
+)
 
 
 @dataclass
@@ -41,6 +51,11 @@ class CCSession:
     cancelled: bool = False
     timed_out: bool = False
     proc: Optional[asyncio.subprocess.Process] = None
+    # 第一次提问与挂起时间，用于 /q 展示和 /r 恢复
+    first_prompt: str = ""
+    started_at: str = ""
+    # 本会话的 Claude CLI 工作目录（/path 可为每个会话单独指定）
+    workdir: str = ""
 
 
 class CCSessionManager:
@@ -49,6 +64,7 @@ class CCSessionManager:
     def __init__(self, config: Config):
         self._config = config
         self._sessions: dict[str, CCSession] = {}
+        self._suspended = SuspendedSessionStore(config.cc_sessions_file)
         self._semaphore = asyncio.Semaphore(max(1, config.cc_max_concurrent))
         self._allowed = {u for u in config.cc_allowed_users if u}
         self._bg_tasks: set[asyncio.Task] = set()
@@ -94,6 +110,32 @@ class CCSessionManager:
             prompt = parts[1].strip() if len(parts) > 1 else ""
             return await self._start(key, request, prompt)
 
+        if cmd == "/path":
+            if not self._config.cc_enabled:
+                return "CC 功能已禁用。"
+            error = self._scope_error(request)
+            if error:
+                return error
+            argument = parts[1].strip() if len(parts) > 1 else ""
+            return await self._start_in_path(key, request, argument)
+
+        if cmd == "/q":
+            if not self._config.cc_enabled:
+                return "CC 功能已禁用。"
+            error = self._scope_error(request)
+            if error:
+                return error
+            return self._list_suspended(key)
+
+        if cmd == "/r":
+            if not self._config.cc_enabled:
+                return "CC 功能已禁用。"
+            error = self._scope_error(request)
+            if error:
+                return error
+            argument = parts[1].strip() if len(parts) > 1 else ""
+            return self._restore(key, request, argument)
+
         session = self._sessions.get(key)
         if session is None:
             return None
@@ -102,16 +144,60 @@ class CCSessionManager:
             return _BUSY_REPLY
         if self._expired(session):
             self._sessions.pop(key, None)
+            self._suspend(session)
             return "CC 会话已超时结束，请重新发送 /cc <prompt>。"
 
+        if not session.first_prompt:
+            session.first_prompt = text
         return await self._run_turn(session, text)
 
     # ── 命令处理 ──
 
-    async def _start(self, key: str, request: ChatRequest, prompt: str) -> str:
+    async def _start_in_path(
+        self, key: str, request: ChatRequest, argument: str
+    ) -> str:
+        """``/path <目录>, <问题>``：在指定目录新建会话。"""
+        path_text, prompt = self._split_path_command(argument)
+        if not path_text:
+            return _PATH_USAGE_REPLY
+
+        try:
+            workdir = Path(path_text).expanduser()
+            if not workdir.is_absolute():
+                workdir = self._config.cc_workdir / workdir
+            workdir = workdir.resolve()
+        except (OSError, RuntimeError) as exc:
+            return f"⚠️ 无法解析路径：{path_text}（{exc}）"
+
+        if not workdir.exists():
+            return f"⚠️ 工作目录不存在：{workdir}\n{_PATH_USAGE_REPLY}"
+        if not workdir.is_dir():
+            return f"⚠️ 不是目录：{workdir}"
+
+        reply = await self._start(key, request, prompt, workdir=workdir)
+        if not prompt:
+            return _PATH_ENTERED_REPLY.format(workdir=workdir)
+        return reply
+
+    @staticmethod
+    def _split_path_command(argument: str) -> tuple[str, str]:
+        """把 /path 后的内容拆成（目录, 问题），中英文逗号均可。"""
+        parts = re.split(r"[,，]", argument, maxsplit=1)
+        path_text = parts[0].strip()
+        prompt = parts[1].strip() if len(parts) > 1 else ""
+        return path_text, prompt
+
+    async def _start(
+        self,
+        key: str,
+        request: ChatRequest,
+        prompt: str,
+        workdir: Optional[Path] = None,
+    ) -> str:
         old = self._sessions.pop(key, None)
         if old is not None:
             self._cancel(old)
+            self._suspend(old)
             logger.info("CC session replaced: chat=%s old=%s", key, old.uuid)
 
         now = time.monotonic()
@@ -121,6 +207,9 @@ class CCSessionManager:
             uuid=str(uuid.uuid4()),
             created_at=now,
             last_active=now,
+            first_prompt=prompt,
+            started_at=now_iso(),
+            workdir=str(workdir or self._config.cc_workdir),
         )
         self._sessions[key] = session
         logger.info("CC session started: chat=%s uuid=%s", key, session.uuid)
@@ -138,7 +227,7 @@ class CCSessionManager:
             self._sessions.pop(key, None)
             logger.warning("CC session init failed: chat=%s", key)
             if not reply:
-                return "⚠️ CC 会话创建失败，请重新发送 /cc。"
+                return "⚠️ CC 会话创建失败，请重新发送 /cc 或 /path。"
         return reply
 
     async def _end(self, key: str) -> str:
@@ -147,8 +236,102 @@ class CCSessionManager:
             return _NO_SESSION_REPLY
 
         self._cancel(session)
+        self._suspend(session)
         logger.info("CC session ended: chat=%s uuid=%s", key, session.uuid)
         return "已结束 CC 会话。"
+
+    def _list_suspended(self, key: str) -> str:
+        """列出当前会话挂起的记录：序号 + 第一次提问。"""
+        records = self._suspended.list(key)
+        if not records:
+            return _NO_SUSPENDED_REPLY
+
+        lines = ["挂起的会话（发送 /r <序号> 恢复，默认最近一次）："]
+        for index, record in enumerate(records, 1):
+            lines.append(
+                f"{index}. {self._summarize(record.get('first_prompt', ''))}"
+            )
+        return "\n".join(lines)
+
+    def _restore(self, key: str, request: ChatRequest, argument: str) -> str:
+        """恢复指定序号的挂起会话；不传序号时恢复最近一次。"""
+        records = self._suspended.list(key)
+        if not records:
+            return _NO_SUSPENDED_REPLY
+
+        index = 1
+        if argument:
+            try:
+                index = int(argument)
+            except ValueError:
+                index = 0
+        if index < 1 or index > len(records):
+            return f"会话序号无效：{argument}\n发送 /q 查看挂起的会话列表。"
+
+        record = records[index - 1]
+        target_uuid = str(record.get("uuid") or "")
+        if not target_uuid:
+            return "该会话记录缺少 uuid，无法恢复。"
+
+        # Claude 会话按工作目录隔离，恢复时必须回到原目录
+        workdir_text = str(record.get("workdir") or "")
+        workdir = (
+            Path(workdir_text) if workdir_text else self._config.cc_workdir
+        )
+        if not workdir.is_dir():
+            return f"⚠️ 工作目录不存在：{workdir}\n该会话无法恢复。"
+
+        # 当前活动会话转为挂起，再切换到目标会话
+        old = self._sessions.pop(key, None)
+        if old is not None:
+            self._cancel(old)
+            self._suspend(old)
+
+        self._suspended.remove(key, target_uuid)
+        now = time.monotonic()
+        session = CCSession(
+            key=key,
+            chat_id=request.conversation_id,
+            uuid=target_uuid,
+            created_at=now,
+            last_active=now,
+            session_created=True,
+            first_prompt=str(record.get("first_prompt") or ""),
+            started_at=str(record.get("created_at") or ""),
+            workdir=str(workdir),
+        )
+        self._sessions[key] = session
+        logger.info(
+            "CC session restored: chat=%s uuid=%s index=%s",
+            key,
+            target_uuid,
+            index,
+        )
+        return (
+            f"已恢复会话 #{index}：{self._summarize(session.first_prompt)}\n"
+            "发送消息继续对话，/ccd 结束。"
+        )
+
+    def _suspend(self, session: CCSession) -> None:
+        """把会话记入挂起列表；未成功创建的会话无法恢复，不记录。"""
+        if not session.session_created or not session.uuid:
+            return
+        self._suspended.add(
+            session.key,
+            uuid=session.uuid,
+            first_prompt=session.first_prompt,
+            workdir=session.workdir,
+            created_at=session.started_at,
+            last_active=now_iso(),
+        )
+
+    @staticmethod
+    def _summarize(text: object, limit: int = 60) -> str:
+        """把首次提问压成一行，供 /q 展示。"""
+        compact = " ".join(str(text or "").split()) or "（无首次提问）"
+        if len(compact) <= limit:
+            return compact
+        return compact[:limit].rstrip() + "…"
 
     # ── 单轮执行 ──
 
@@ -175,7 +358,7 @@ class CCSessionManager:
                 try:
                     proc = await asyncio.create_subprocess_exec(
                         *argv,
-                        cwd=str(self._config.cc_workdir),
+                        cwd=session.workdir or str(self._config.cc_workdir),
                         stdin=asyncio.subprocess.PIPE,
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE,
@@ -383,9 +566,10 @@ class CCSessionManager:
         task.add_done_callback(self._bg_tasks.discard)
 
     def abort_all(self) -> None:
-        """Bot 停止时立即终止所有 Claude 子进程。"""
+        """Bot 停止时立即终止所有 Claude 子进程，并保存为挂起会话。"""
         for session in self._sessions.values():
             session.cancelled = True
+            self._suspend(session)
             proc = session.proc
             if proc is not None and proc.returncode is None:
                 self._signal(proc, signal.SIGKILL)

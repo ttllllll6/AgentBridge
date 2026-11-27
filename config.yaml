@@ -25,6 +25,8 @@ paths:
   replies_file: replies.json
   state_file: ${paths.data_dir}/last_chat.json
   history_dir: ${paths.data_dir}/history
+  # 挂起（可恢复）的 CC 会话记录，/q、/r 使用
+  cc_sessions_file: ${paths.data_dir}/cc_sessions.json
 
 history:
   # 是否按 ISO 周把聊天记录写入 paths.history_dir

@@ -28,6 +28,7 @@ def make_config(tmp_path):
             replies_file=tmp_path / "replies.json",
             history_enabled=True,
             history_dir=tmp_path / "data" / "history",
+            cc_sessions_file=tmp_path / "data" / "cc_sessions.json",
             log_level="INFO",
             cc_enabled=True,
             cc_cli="claude",

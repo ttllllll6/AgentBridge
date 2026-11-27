@@ -78,6 +78,8 @@ class Config:
     state_file: Path = BASE_DIR / "data" / "last_chat.json"
     history_enabled: bool = True
     history_dir: Path = BASE_DIR / "data" / "history"
+    # 挂起（可恢复）的 CC 会话记录，供 /q、/r 使用
+    cc_sessions_file: Path = BASE_DIR / "data" / "cc_sessions.json"
 
     log_level: str = "INFO"
 
@@ -138,6 +140,9 @@ class Config:
             history_enabled=bool(history.get("enabled", True)),
             history_dir=_resolve_path(
                 paths.get("history_dir", data_dir / "history")
+            ),
+            cc_sessions_file=_resolve_path(
+                paths.get("cc_sessions_file", data_dir / "cc_sessions.json")
             ),
             log_level=str(log_conf.get("level", "INFO")),
             cc_enabled=bool(cc.get("enabled", True)),

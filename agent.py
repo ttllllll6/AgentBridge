@@ -22,7 +22,8 @@ logger = logging.getLogger("weagent.agent")
 DEFAULT_RULES = {
     "ping": "pong",
     "帮助": "发送任意文字，我会原样重放；/cc <prompt> 调用 Claude 多轮推理，"
-    "/ccd 结束 CC 会话。",
+    "/ccd 结束 CC 会话，/q 查看挂起会话，/r [序号] 恢复会话，"
+    "/path <目录>, <问题> 在指定目录开新会话。",
 }
 
 
